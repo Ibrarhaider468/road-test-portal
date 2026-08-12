@@ -1,0 +1,25 @@
+{
+  "name": "RoadTest Portal",
+  "short_name": "RoadTest",
+  "description": "Road construction material testing & QC — works offline for field entry",
+  "start_url": "/dashboard",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0F2A47",
+  "theme_color": "#0F2A47",
+  "orientation": "any",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,291 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─── Enums ───────────────────────────────────────────────────────────────────
+
+enum SubscriptionPlan {
+  STARTER
+  PROFESSIONAL
+  ENTERPRISE
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAST_DUE
+  CANCELED
+  TRIALING
+  INCOMPLETE
+  UNPAID
+}
+
+/// Extensible payment provider — Stripe now; JazzCash/EasyPaisa later.
+enum BillingProvider {
+  NONE
+  STRIPE
+  JAZZCASH
+  EASYPAISA
+  MANUAL
+}
+
+enum UserRole {
+  ADMIN
+  PROJECT_MANAGER
+  SITE_ENGINEER
+  LAB_TECHNICIAN
+  /// External read-only client scoped to one project (client portal).
+  CLIENT_VIEWER
+}
+
+enum ProjectStatus {
+  PLANNING
+  ACTIVE
+  ON_HOLD
+  COMPLETED
+  ARCHIVED
+}
+
+enum TestStage {
+  SUBGRADE
+  SUBBASE_BASE
+  PRIME_TACK_COAT
+  ASPHALT_WEARING
+  CONCRETE_WORKS
+  FINAL_QC
+}
+
+enum Lane {
+  LEFT
+  RIGHT
+  CENTER
+}
+
+enum TestResultStatus {
+  PENDING_REVIEW
+  APPROVED
+  REJECTED
+  PASS
+  FAIL
+}
+
+// ─── Models ──────────────────────────────────────────────────────────────────
+
+model Company {
+  id                   String             @id @default(cuid())
+  name                 String
+  logoUrl              String?
+  subscriptionPlan     SubscriptionPlan   @default(STARTER)
+  subscriptionStatus   SubscriptionStatus @default(ACTIVE)
+  billingProvider      BillingProvider    @default(NONE)
+  stripeCustomerId     String?
+  stripeSubscriptionId String?
+  currentPeriodEnd     DateTime?
+  /// White-label (Enterprise): hex primary e.g. #0F2A47
+  brandPrimaryColor    String?
+  /// Storage key for uploaded logo (used when generating PDFs)
+  logoStorageKey       String?
+  createdAt            DateTime           @default(now())
+
+  users              User[]
+  projects           Project[]
+  projectAssignments ProjectAssignment[]
+  testTypes          TestType[]
+  testResults        TestResult[]
+  attachments        Attachment[]
+  auditLogs          AuditLog[]
+  salesInquiries     SalesInquiry[]
+
+  @@unique([stripeCustomerId])
+  @@map("companies")
+}
+
+model SalesInquiry {
+  id          String   @id @default(cuid())
+  companyId   String?
+  companyName String
+  contactName String
+  email       String
+  phone       String?
+  message     String
+  /// pending | contacted | closed
+  status      String   @default("pending")
+  createdAt   DateTime @default(now())
+  /// Reserved for a future email/notification service payload
+  notifyMeta  Json?
+
+  company Company? @relation(fields: [companyId], references: [id], onDelete: SetNull)
+
+  @@index([companyId])
+  @@index([status])
+  @@map("sales_inquiries")
+}
+
+model User {
+  id              String    @id @default(cuid())
+  companyId       String
+  name            String
+  email           String    @unique
+  passwordHash    String
+  role            UserRole
+  /// Required when role is CLIENT_VIEWER — single project scope for the client portal.
+  clientProjectId String?
+  createdAt       DateTime  @default(now())
+
+  company             Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  clientProject       Project?            @relation("ClientViewerProject", fields: [clientProjectId], references: [id], onDelete: SetNull)
+  projectAssignments  ProjectAssignment[]
+  enteredTestResults  TestResult[]        @relation("TestResultEnteredBy")
+  approvedTestResults TestResult[]        @relation("TestResultApprovedBy")
+  rejectedTestResults TestResult[]        @relation("TestResultRejectedBy")
+  uploadedAttachments Attachment[]        @relation("AttachmentUploadedBy")
+  auditLogs           AuditLog[]
+
+  @@index([companyId])
+  @@index([clientProjectId])
+  @@map("users")
+}
+
+model Project {
+  id             String        @id @default(cuid())
+  companyId      String
+  roadName       String
+  contractorName String
+  chainageFrom   String
+  chainageTo     String
+  status         ProjectStatus @default(PLANNING)
+  createdAt      DateTime      @default(now())
+
+  company       Company             @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  assignments   ProjectAssignment[]
+  testResults   TestResult[]
+  clientViewers User[]              @relation("ClientViewerProject")
+
+  @@index([companyId])
+  @@map("projects")
+}
+
+/// Assign Lab Technicians and Site Engineers to a project (tenant-scoped).
+model ProjectAssignment {
+  id         String   @id @default(cuid())
+  companyId  String
+  projectId  String
+  userId     String
+  assignedAt DateTime @default(now())
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, userId])
+  @@index([companyId])
+  @@index([projectId])
+  @@index([userId])
+  @@map("project_assignments")
+}
+
+model TestType {
+  id            String    @id @default(cuid())
+  companyId     String
+  name          String
+  stage         TestStage
+  /// Primary measurement unit (e.g. "%", "kN", "mm", "MPa")
+  unit          String?
+  /// Optional secondary unit for dual-output tests
+  secondaryUnit String?
+  isComposite   Boolean   @default(false)
+  /// Configurable formula, input fields, and pass/fail thresholds
+  formulaConfig Json
+  createdAt     DateTime  @default(now())
+
+  company     Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  testResults TestResult[]
+
+  @@index([companyId])
+  @@map("test_types")
+}
+
+model TestResult {
+  id                String           @id @default(cuid())
+  companyId         String
+  projectId         String
+  testTypeId        String
+  chainageFrom      String
+  chainageTo        String
+  lane              Lane
+  rawInputs         Json
+  calculatedOutputs Json?
+  status            TestResultStatus @default(PENDING_REVIEW)
+  /// Once true (on APPROVED), rawInputs/calculatedOutputs cannot be changed.
+  locked            Boolean          @default(false)
+  enteredByUserId   String
+  approvedByUserId  String?
+  rejectedByUserId  String?
+  rejectionReason   String?
+  /// Links a corrected resubmission to the rejected predecessor (audit chain).
+  supersedesId      String?
+  enteredAt         DateTime         @default(now())
+  approvedAt        DateTime?
+  rejectedAt        DateTime?
+
+  company     Company      @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  project     Project      @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  testType    TestType     @relation(fields: [testTypeId], references: [id], onDelete: Restrict)
+  enteredBy   User         @relation("TestResultEnteredBy", fields: [enteredByUserId], references: [id], onDelete: Restrict)
+  approvedBy  User?        @relation("TestResultApprovedBy", fields: [approvedByUserId], references: [id], onDelete: SetNull)
+  rejectedBy  User?        @relation("TestResultRejectedBy", fields: [rejectedByUserId], references: [id], onDelete: SetNull)
+  supersedes  TestResult?  @relation("TestResultResubmission", fields: [supersedesId], references: [id], onDelete: SetNull)
+  resubmittedAs TestResult[] @relation("TestResultResubmission")
+  attachments Attachment[]
+
+  @@index([companyId])
+  @@index([projectId])
+  @@index([testTypeId])
+  @@index([status])
+  @@index([supersedesId])
+  @@map("test_results")
+}
+
+model Attachment {
+  id               String   @id @default(cuid())
+  companyId        String
+  testResultId     String
+  fileUrl          String
+  fileType         String
+  fileName         String   @default("attachment")
+  storageKey       String   @default("")
+  fileSizeBytes    Int      @default(0)
+  uploadedByUserId String
+  uploadedAt       DateTime @default(now())
+
+  company    Company    @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  testResult TestResult @relation(fields: [testResultId], references: [id], onDelete: Cascade)
+  uploadedBy User       @relation("AttachmentUploadedBy", fields: [uploadedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([companyId])
+  @@index([testResultId])
+  @@map("attachments")
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  companyId  String
+  userId     String
+  action     String
+  entityType String
+  entityId   String
+  timestamp  DateTime @default(now())
+  details    Json?
+
+  company Company @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Restrict)
+
+  @@index([companyId])
+  @@index([userId])
+  @@index([entityType, entityId])
+  @@map("audit_logs")
+}

@@ -1,0 +1,14 @@
+---
+description: Multi-tenant companyId isolation for all API/data access
+globs: pages/api/**/*.ts,lib/**/*.ts
+alwaysApply: true
+---
+
+# Tenant isolation (HARD RULE)
+
+Every database query in every API route MUST filter by the logged-in user's `companyId`.
+
+- Use `requireAuth` / `requireRole` from `lib/auth.ts` for protected routes.
+- Scope Prisma queries with `byCompany(user, { ... })` from `lib/tenant.ts`.
+- Never trust a client-supplied `companyId` for authorization — always use `user.companyId` from the session.
+- Do not return or mutate rows that belong to another company.
